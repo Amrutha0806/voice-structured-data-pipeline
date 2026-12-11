@@ -7,7 +7,8 @@ from jsonschema import ValidationError
 from datetime import datetime
 
 from transcriber import transcribe_audio
-from extractor import extract_structured_data, validate_data, ExtractionResponseError
+import extractor
+from extractor import extract_structured_data, validate_data
 from storage import load_entries, save_entry, delete_entry, clear_all, export_csv
 
 # ── Page config ───────────────────────────────────────────────────────────────
@@ -96,7 +97,7 @@ def safe_error(exc):
         return "Could not connect to Gemini or request timed out."
     if isinstance(exc, ValidationError):
         return "Model returned fields that failed schema validation."
-    if isinstance(exc, ExtractionResponseError):
+    if isinstance(exc, getattr(extractor, 'ExtractionResponseError', ())):
         return str(exc)
     if isinstance(exc, (ValueError, IndexError, AttributeError)):
         return "Model response could not be parsed into one valid record."
