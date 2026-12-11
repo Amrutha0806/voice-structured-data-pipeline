@@ -2,6 +2,8 @@ import streamlit as st
 import json
 import os
 from html import escape
+from openai import APIStatusError, APIConnectionError
+from jsonschema import ValidationError
 from datetime import datetime
 
 from transcriber import transcribe_audio
@@ -55,7 +57,7 @@ st.markdown("""
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.header("🔑 API Key")
-    openai_key = st.text_input("Gemini API Key", type="password")
+    openai_key = st.text_input("Gemini API Key", type="password").strip()
     st.caption("Requests use your Gemini quota. Audio and text are sent to Google.")
     st.markdown("---")
     st.markdown("**Supported formats:**")
@@ -84,6 +86,20 @@ tab_audio, tab_text, tab_entries = st.tabs([
     "⌨️ Type Text",
     "🗂️ Saved Entries",
 ])
+
+def safe_error(exc):
+    if isinstance(exc, APIStatusError):
+        code = exc.status_code
+        hints = {400: "Request rejected; check model and function-calling compatibility.", 401: "Authentication failed; check the API key.", 403: "Access denied; check key restrictions and model permissions.", 404: "Model or endpoint unavailable.", 429: "Quota or rate limit reached; check Gemini project usage."}
+        return f"API HTTP {code}: {hints.get(code, 'Provider request failed.')}"
+    if isinstance(exc, APIConnectionError):
+        return "Could not connect to Gemini or request timed out."
+    if isinstance(exc, ValidationError):
+        return "Model returned fields that failed schema validation."
+    if isinstance(exc, (ValueError, IndexError, AttributeError)):
+        return "Model response could not be parsed into one valid record."
+    return "Unexpected processing error: " + type(exc).__name__
+
 
 # ── Helper: display + save result ─────────────────────────────────────────────
 def show_result_and_save(result, tab_key: str):
@@ -175,8 +191,8 @@ with tab_text:
             with st.spinner("Extracting..."):
                 st.session_state.text_result = extract_structured_data(text_input, openai_key)
                 st.session_state.pop("edit_text", None)
-        except Exception:
-            st.error("Extraction failed. Check key, model access and quota.")
+        except Exception as exc:
+            st.error(safe_error(exc))
     if "text_result" in st.session_state:
         result = st.session_state.text_result
         st.markdown(f"<div class='transcription-box'>{escape(result.raw_transcription)}</div>", unsafe_allow_html=True)
