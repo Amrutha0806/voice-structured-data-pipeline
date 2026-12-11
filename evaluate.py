@@ -30,14 +30,50 @@ def norm(v):
     return v
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--limit',type=int,default=20); p.add_argument('--output',default='results.json'); a=p.parse_args()
-    key=os.getenv('GEMINI_API_KEY') or getpass.getpass('Gemini key: '); rows=[]
-    for i,(kind,prompt,expected) in enumerate(CASES[:a.limit],1):
-        start=time.monotonic(); row={'id':i,'prompt':prompt,'expected_schema':'save_'+kind,'expected_fields':expected}
-        try:
-            r=extract_structured_data(prompt,key); row.update(actual_schema=r.data_type,actual_fields=r.data,schema_correct=r.data_type=='save_'+kind,field_checks={k:norm(r.data.get(k))==norm(v) for k,v in expected.items()})
-        except Exception as e: row['error']=type(e).__name__
-        row['seconds']=round(time.monotonic()-start,3); rows.append(row)
-        Path(a.output).write_text(json.dumps({'model':os.getenv('GEMINI_MODEL','gemini-3.6-flash'),'rows':rows},indent=2),encoding='utf-8'); print(i,row.get('schema_correct',row.get('error')))
-    ok=[r for r in rows if 'schema_correct' in r]; checks=[v for r in ok for v in r['field_checks'].values()]; print(f'Completed {len(ok)}/{len(rows)}; schema correct {sum(r["schema_correct"] for r in ok)}/{len(ok)}; exact selected fields {sum(checks)}/{len(checks)}. Review semantic fields manually.')
+    p=argparse.ArgumentParser()
+    p.add_argument('--limit',type=int,default=20)
+    p.add_argument('--batch-size',type=int,default=5)
+    p.add_argument('--delay',type=float,default=20)
+    p.add_argument('--output',default='results.json')
+    p.add_argument('--resume',action='store_true')
+    a=p.parse_args()
+    key=os.getenv('GEMINI_API_KEY') or getpass.getpass('Gemini key: ')
+    model=os.getenv('GEMINI_MODEL','gemini-3.6-flash')
+    path=Path(a.output)
+    rows={}
+    if a.resume and path.exists():
+        old=json.loads(path.read_text(encoding='utf-8'))
+        if old['model'] != model: raise ValueError('Model mismatch')
+        for row in old['rows']:
+            i=row['id']
+            kind,prompt,expected=CASES[i-1]
+            if (row['prompt'],row['expected_schema'],row['expected_fields']) != (prompt,'save_'+kind,expected):
+                raise ValueError('Benchmark mismatch')
+            rows[i]=row
+    pending=[i for i in range(1,min(a.limit,len(CASES))+1) if 'schema_correct' not in rows.get(i,{})]
+    for j,i in enumerate(pending[:a.batch_size]):
+        if j: time.sleep(a.delay)
+        kind,prompt,expected=CASES[i-1]
+        row={'id':i,'prompt':prompt,'expected_schema':'save_'+kind,'expected_fields':expected}
+        start=time.monotonic()
+        for attempt in range(2):
+            try:
+                r=extract_structured_data(prompt,key)
+                row.update(actual_schema=r.data_type,actual_fields=r.data,schema_correct=r.data_type=='save_'+kind,field_checks={k:norm(r.data.get(k))==norm(v) for k,v in expected.items()})
+                row.pop('error',None)
+                break
+            except Exception as e:
+                row['error']=type(e).__name__
+                if row['error']!='APITimeoutError' or attempt: break
+                time.sleep(30)
+        row['seconds']=round(time.monotonic()-start,3)
+        rows[i]=row
+        path.write_text(json.dumps({'model':model,'rows':[rows[k] for k in sorted(rows)]},indent=2),encoding='utf-8')
+        print(i,row.get('schema_correct',row.get('error')),flush=True)
+        if row.get('error')=='RateLimitError':
+            print('Rate limited; stopping batch to preserve quota.')
+            break
+    ok=[r for r in rows.values() if 'schema_correct' in r]
+    checks=[v for r in ok for v in r['field_checks'].values()]
+    print(f'Completed {len(ok)}/{len(CASES)}; schema correct {sum(r["schema_correct"] for r in ok)}/{len(ok)}; exact selected fields {sum(checks)}/{len(checks)}. Review semantic fields manually.')
 if __name__=='__main__': main()
