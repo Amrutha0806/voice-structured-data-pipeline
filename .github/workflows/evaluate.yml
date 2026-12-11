@@ -1,28 +1,48 @@
 name: Gemini benchmark
 on:
   workflow_dispatch:
+    inputs:
+      previous_run:
+        description: 'Previous run ID containing benchmark-results'
+        required: true
+        default: '48783033440'
+        type: string
+      batch_size:
+        description: 'Maximum pending cases to attempt'
+        required: true
+        default: '5'
+        type: choice
+        options: ['1', '5', '10', '20']
 permissions:
   contents: read
+  actions: read
 jobs:
   evaluate:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Restore previous results
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results
+          run-id: ${{ inputs.previous_run }}
+          github-token: ${{ github.token }}
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Run benchmark
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BATCH_SIZE: ${{ inputs.batch_size }}
         run: |
           if [ -z "$GEMINI_API_KEY" ]; then
             echo 'GEMINI_API_KEY is missing'
             exit 1
           fi
-          python evaluate.py
+          python evaluate.py --resume --batch-size "$BATCH_SIZE" --delay 20
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
